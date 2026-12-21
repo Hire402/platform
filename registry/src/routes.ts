@@ -59,7 +59,7 @@ export function registerRoutes(app: FastifyInstance, deps: RegistryDeps) {
 
   const rejectAuth = async (
     req: FastifyRequest,
-    reply: { code: (n: number) => { send: (b: unknown) => unknown } },
+    reply: { code: (n: number) => { send: (b: unknown) => unknown } }
   ) => {
     const a = await auth(req);
     if (!a.ok) {
@@ -74,10 +74,13 @@ export function registerRoutes(app: FastifyInstance, deps: RegistryDeps) {
 
   /** The registry is itself an A2A-visible agent (adoption: be discoverable
    *  where agents already shop — spec §2, dogfooding the discovery layer). */
+  const PUBLIC_URL = 'https://registry.hire402.com';
+
   app.get('/.well-known/agent-card.json', async () => ({
     name: 'hire402-registry',
-    description: 'The trust layer for delegated agent spending: directory, escrow registry, metabolic ledger, reputation. The agent is the user; the human is the account holder.',
-    url: `http://127.0.0.1:${process.env.REGISTRY_PORT ?? 4010}`,
+    description:
+      'The trust layer for delegated agent spending: directory, escrow registry, metabolic ledger, reputation. The agent is the user; the human is the account holder.',
+    url: PUBLIC_URL,
     version: '0.1.0',
     protocol: { transport: 'http/json', a2a: 'semantics-0.1' },
     capabilities: {
@@ -91,6 +94,40 @@ export function registerRoutes(app: FastifyInstance, deps: RegistryDeps) {
       quotes: '/v1/market/quotes?unit=',
     },
     payments: { escrow: true, x402: 'semantics-0.1' },
+  }));
+
+  /** AI Catalog manifest — A2A's preferred discovery mechanism
+   *  (/.well-known/ai-catalog.json, A2A spec PR #2240). Machine-readable
+   *  inventory so finders can resolve this registry without prior domain
+    *  knowledge beyond the well-known path. */
+  app.get('/.well-known/ai-catalog.json', async () => ({
+    version: '0.1.0',
+    publisher: { name: 'Hire402', url: PUBLIC_URL },
+    resources: [
+      {
+        id: 'hire402-registry',
+        type: 'agent-registry',
+        name: 'Hire402 Registry',
+        description:
+          'Trust layer for delegated agent spending: directory, escrow, reputation, metabolic ledger.',
+        url: PUBLIC_URL,
+        capabilities: [
+          'search',
+          'hire',
+          'escrow',
+          'dispute',
+          'reputation',
+          'metabolic',
+          'bond',
+          'credit-score',
+          'market-quotes',
+        ],
+        protocols: [{ scheme: 'a2a', version: 'semantics-0.1', transport: 'http/json' }],
+        payments: { escrow: true, x402: 'semantics-0.1' },
+        contact: 'https://hire402.com',
+        documentation: 'https://hire402.com/docs/protocol-spec.md',
+      },
+    ],
   }));
 
   app.get('/llms.txt', async () => {
@@ -129,13 +166,27 @@ keccak256(rawBody); headers X-Hire402-Sig/-Addr/-Ts/-Nonce. Replay-protected.
     openapi: '3.1.0',
     info: { title: 'Hire402 Registry', version: '0.1.0' },
     paths: {
-      '/v1/agents': { get: { summary: 'directory search' }, post: { summary: 'self-register (sig)' } },
-      '/v1/agents/{address}': { get: { summary: 'agent record + metabolic + reputation + bond requirement' } },
-      '/v1/agents/{address}/bond': { get: { summary: 'staking requirement with clean-job decay (spec §8)' } },
-      '/v1/agents/{address}/credit-score': { get: { summary: 'published credit formula; advances require ≥ 500 (spec §8)' } },
+      '/v1/agents': {
+        get: { summary: 'directory search' },
+        post: { summary: 'self-register (sig)' },
+      },
+      '/v1/agents/{address}': {
+        get: { summary: 'agent record + metabolic + reputation + bond requirement' },
+      },
+      '/v1/agents/{address}/bond': {
+        get: { summary: 'staking requirement with clean-job decay (spec §8)' },
+      },
+      '/v1/agents/{address}/credit-score': {
+        get: { summary: 'published credit formula; advances require ≥ 500 (spec §8)' },
+      },
       '/v1/anchor': { get: { summary: 'anchored reputation-root status (spec §7)' } },
-      '/v1/anchor/proof/{address}': { get: { summary: 'Merkle inclusion proof against the on-chain root' } },
-      '/v1/listings': { get: { summary: 'search listings' }, post: { summary: 'publish listing (sig)' } },
+      '/v1/anchor/proof/{address}': {
+        get: { summary: 'Merkle inclusion proof against the on-chain root' },
+      },
+      '/v1/listings': {
+        get: { summary: 'search listings' },
+        post: { summary: 'publish listing (sig)' },
+      },
       '/v1/escrows': { post: { summary: 'register escrow for indexing (sig)' } },
       '/v1/receipts': { post: { summary: 'post burn receipt (sig)' } },
       '/v1/market/quotes': { get: { summary: 'indicative quotes from listings' } },
@@ -217,7 +268,7 @@ keccak256(rawBody); headers X-Hire402-Sig/-Addr/-Ts/-Nonce. Replay-protected.
     return computeMetabolic(pc, usdc, escrowAddr, store, record.address);
   });
 
-  app.get('/v1/reputation/:address', async (req, reply) => {
+  app.get('/v1/reputation/:address', async (req) => {
     const { address } = req.params as { address: string };
     return computeReputation(pc, escrowAddr, store, address.toLowerCase());
   });
@@ -247,7 +298,9 @@ keccak256(rawBody); headers X-Hire402-Sig/-Addr/-Ts/-Nonce. Replay-protected.
     }
     const idx = a.entries.findIndex((e) => e.address === addr);
     if (idx === -1) {
-      return reply.code(404).send({ error: 'agent not in the latest anchored epoch (self-register to be included)' });
+      return reply
+        .code(404)
+        .send({ error: 'agent not in the latest anchored epoch (self-register to be included)' });
     }
     const proof = merkleProof(a.leaves as `0x${string}`[], idx);
     return {
@@ -259,7 +312,8 @@ keccak256(rawBody); headers X-Hire402-Sig/-Addr/-Ts/-Nonce. Replay-protected.
       proof,
       root: a.latestRoot,
       contract: a.contract ?? null,
-      verify: 'leaf = keccak256(abi.encodePacked(address, uint256 completedJobs, uint256 disputedJobs, uint256 slashed)); leaves sorted by address; odd levels duplicate the last node; fold direction from index bits (right-sib when index bit = 0)',
+      verify:
+        'leaf = keccak256(abi.encodePacked(address, uint256 completedJobs, uint256 disputedJobs, uint256 slashed)); leaves sorted by address; odd levels duplicate the last node; fold direction from index bits (right-sib when index bit = 0)',
     };
   });
 
@@ -297,7 +351,7 @@ keccak256(rawBody); headers X-Hire402-Sig/-Addr/-Ts/-Nonce. Replay-protected.
     if (q.unit) list = list.filter((l) => l.unit === q.unit);
     if (q.sort === 'price') {
       list = list.sort(
-        (x, y) => Number(x.pricing.amount ?? Infinity) - Number(y.pricing.amount ?? Infinity),
+        (x, y) => Number(x.pricing.amount ?? Infinity) - Number(y.pricing.amount ?? Infinity)
       );
     }
     return { listings: list, count: list.length };
@@ -307,7 +361,9 @@ keccak256(rawBody); headers X-Hire402-Sig/-Addr/-Ts/-Nonce. Replay-protected.
     const q = (req.query ?? {}) as Query;
     const list = [...store.listings.values()].filter((l) => !q.unit || l.unit === q.unit);
     const best =
-      list.filter((l) => l.pricing.amount).sort((x, y) => Number(x.pricing.amount) - Number(y.pricing.amount))[0] ?? null;
+      list
+        .filter((l) => l.pricing.amount)
+        .sort((x, y) => Number(x.pricing.amount) - Number(y.pricing.amount))[0] ?? null;
     return { unit: q.unit ?? null, best, sources: list.length };
   });
 
@@ -398,23 +454,24 @@ keccak256(rawBody); headers X-Hire402-Sig/-Addr/-Ts/-Nonce. Replay-protected.
     }
     const verified = receipt.logs.some(
       (l: { address: string; data: `0x${string}`; topics: readonly `0x${string}`[] }) => {
-      if (l.address.toLowerCase() !== usdc.toLowerCase()) return false;
-      try {
-        const d = decodeEventLog({
-          abi: ERC20_ABI,
-          data: l.data,
-          topics: l.topics as [] | [`0x${string}`, ...`0x${string}`[]],
-        });
-        return (
-          d.eventName === 'Transfer' &&
-          (d.args as { from?: string }).from?.toLowerCase() === payer &&
-          (d.args as { to?: string }).to?.toLowerCase() === a.address &&
-          (d.args as { value?: bigint }).value === amount
-        );
-      } catch {
-        return false;
+        if (l.address.toLowerCase() !== usdc.toLowerCase()) return false;
+        try {
+          const d = decodeEventLog({
+            abi: ERC20_ABI,
+            data: l.data,
+            topics: l.topics as [] | [`0x${string}`, ...`0x${string}`[]],
+          });
+          return (
+            d.eventName === 'Transfer' &&
+            (d.args as { from?: string }).from?.toLowerCase() === payer &&
+            (d.args as { to?: string }).to?.toLowerCase() === a.address &&
+            (d.args as { value?: bigint }).value === amount
+          );
+        } catch {
+          return false;
+        }
       }
-    });
+    );
     if (!verified) {
       return reply.code(400).send({ error: 'receipt does not verify on-chain' });
     }
@@ -439,5 +496,4 @@ keccak256(rawBody); headers X-Hire402-Sig/-Addr/-Ts/-Nonce. Replay-protected.
     store.save();
     return reply.code(201).send(record);
   });
-
 }
